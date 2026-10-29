@@ -1,0 +1,7 @@
+{
+  "description": "Main experiment: baselines, ResNet-18 without the twist (ablation) and with the distance augmentation, 3 seeds each.",
+  "experiments": ["majority.json", "small_cnn.json", "resnet18_plain.json", "resnet18_distance.json"],
+  "summary_dir": "results/summary",
+  "hypothesis": {"treatment": "resnet18_distance", "control": "resnet18_plain",
+                 "small_sizes": [16, 24], "min_gain_points": 5.0, "max_full_loss_points": 1.0}
+}

@@ -1,0 +1,10 @@
+{
+  "description": "Fast end-to-end check on the synthetic sample data (CPU, about 2 minutes). Not a real result.",
+  "experiments": ["majority.json", "small_cnn.json", "resnet18_plain.json", "resnet18_distance.json"],
+  "overrides": {"data_dir": "data/sample_crops", "results_dir": "results/smoke", "input_size": 64,
+                "seeds": [0, 1], "pretrained": false,
+                "training": {"epochs": 2, "batch_size": 32, "num_workers": 0, "patience": 2}},
+  "summary_dir": "results/smoke/summary",
+  "hypothesis": {"treatment": "resnet18_distance", "control": "resnet18_plain",
+                 "small_sizes": [16, 24], "min_gain_points": 5.0, "max_full_loss_points": 1.0}
+}

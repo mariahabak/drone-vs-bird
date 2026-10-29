@@ -1,0 +1,6 @@
+{
+  "name": "majority",
+  "model": "majority",
+  "data_dir": "data/crops",
+  "seeds": [0, 1, 2]
+}

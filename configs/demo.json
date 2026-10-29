@@ -1,0 +1,6 @@
+{
+  "model_path": "results/resnet18_distance/seed_0/model.pt",
+  "host": "127.0.0.1",
+  "port": 8000,
+  "sizes": [0, 64, 48, 32, 24, 16, 12]
+}
