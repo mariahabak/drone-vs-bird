@@ -11,7 +11,6 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from pathlib import Path
 
-import numpy as np
 import torch
 from torch.utils.data import DataLoader, Dataset
 
@@ -39,8 +38,8 @@ class TargetClassifier(ABC):
         """
 
     @abstractmethod
-    def predict_batch(self, images: torch.Tensor) -> np.ndarray:
-        """Probabilities (N x num_classes) for a batch of normalised images."""
+    def predict_batch(self, images: torch.Tensor) -> torch.Tensor:
+        """Probabilities ``(N, num_classes)`` (CPU tensor) for a batch ``(N, 3, H, W)``."""
 
     @abstractmethod
     def state(self) -> dict:
@@ -50,22 +49,22 @@ class TargetClassifier(ABC):
     def load_state(self, state: dict) -> None:
         """Restore a classifier saved with :meth:`state`."""
 
-    def heatmap(self, images: torch.Tensor) -> np.ndarray:
-        """Where the classifier looks (N x H x W, values in [0, 1]).
+    def heatmap(self, images: torch.Tensor) -> torch.Tensor:
+        """Where the classifier looks: ``(N, H, W)``, values in [0, 1].
 
         Classifiers without spatial features return zeros ("looks nowhere").
         """
-        return np.zeros((images.shape[0], images.shape[-2], images.shape[-1]), dtype=np.float32)
+        return torch.zeros(images.shape[0], images.shape[-2], images.shape[-1])
 
-    def predict_proba(self, data: Dataset, batch_size: int = 128, num_workers: int = 0) -> np.ndarray:
+    def predict_proba(self, data: Dataset, batch_size: int = 128, num_workers: int = 0) -> torch.Tensor:
         loader = DataLoader(data, batch_size=batch_size, shuffle=False, num_workers=num_workers)
         outputs = [self.predict_batch(images) for images, _ in loader]
         if not outputs:
-            return np.zeros((0, self._num_classes), dtype=np.float32)
-        return np.concatenate(outputs, axis=0)
+            return torch.zeros(0, self._num_classes)
+        return torch.cat(outputs, dim=0)
 
-    def predict(self, data: Dataset, **kwargs) -> np.ndarray:
-        return self.predict_proba(data, **kwargs).argmax(axis=1)
+    def predict(self, data: Dataset, **kwargs) -> torch.Tensor:
+        return self.predict_proba(data, **kwargs).argmax(dim=1)
 
     def save(self, path: str | Path, meta: dict | None = None) -> None:
         """Save the trained classifier; ``meta`` holds e.g. input size and class names."""

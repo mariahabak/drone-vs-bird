@@ -19,7 +19,7 @@ class DistanceAugmentConfig:
     probability: float = 0.7
     min_size: int = 12
     max_size: int = 64
-    max_blur_sigma: float = 1.2
+    max_blur_sigma: float = 0.8
     max_noise_std: float = 0.04
 
 
@@ -45,7 +45,8 @@ class ExperimentConfig:
     results_dir: str = "results"
     input_size: int = 128
     seeds: tuple[int, ...] = (0, 1, 2)
-    eval_sizes: tuple[int, ...] = (0, 48, 32, 24, 16)  # 0 means "full size"
+    eval_sizes: tuple[int, ...] = (0, 48, 32, 24, 16)  # object px; 0 means "full size"
+    test_degradations: tuple[str, ...] = ("area_jpeg", "nearest_shot")
     pretrained: bool = True
     augment: DistanceAugmentConfig = field(default_factory=DistanceAugmentConfig)
     training: TrainingConfig = field(default_factory=TrainingConfig)
@@ -61,7 +62,7 @@ class ExperimentConfig:
             raise ValueError(f"Unknown config keys: {sorted(unknown)}")
         raw["augment"] = DistanceAugmentConfig(**raw.get("augment", {}))
         raw["training"] = TrainingConfig(**raw.get("training", {}))
-        for key in ("seeds", "eval_sizes"):
+        for key in ("seeds", "eval_sizes", "test_degradations"):
             if key in raw:
                 raw[key] = tuple(raw[key])
         return cls(**raw)

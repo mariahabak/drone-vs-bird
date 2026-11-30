@@ -9,7 +9,7 @@ import math
 import random
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
 
 def _sky(size: int, rng: random.Random) -> Image.Image:
@@ -51,8 +51,13 @@ def _draw_drone(draw: ImageDraw.ImageDraw, cx, cy, s, rng) -> None:
 
 
 def make_synthetic_yolo(root: str | Path, images: int = 160, size: int = 320, seed: int = 0,
-                        videos: int = 16) -> Path:
-    """Write ``root/{images,labels}`` and ``data.yaml``; returns ``root``."""
+                        videos: int = 16, copy_every: int = 8) -> Path:
+    """Write ``root/{images,labels}`` and ``data.yaml``; returns ``root``.
+
+    Every ``copy_every``-th frame also gets a slightly brighter re-encoded copy
+    under an untraceable name ("DUP (k)"): only the near-duplicate search can
+    find it, as with real frames whose video is unknown.
+    """
     root = Path(root)
     rng = random.Random(seed)
     (root / "images").mkdir(parents=True, exist_ok=True)
@@ -73,4 +78,8 @@ def make_synthetic_yolo(root: str | Path, images: int = 160, size: int = 320, se
         stem = f"video{video:02d}_frame_{index:04d}"
         image.save(root / "images" / f"{stem}.jpg", quality=90)
         (root / "labels" / f"{stem}.txt").write_text("\n".join(lines) + "\n")
+        if copy_every and index % copy_every == 0:
+            copy = ImageEnhance.Brightness(image).enhance(1.04)
+            copy.save(root / "images" / f"DUP ({index}).jpg", quality=75)
+            (root / "labels" / f"DUP ({index}).txt").write_text("\n".join(lines) + "\n")
     return root

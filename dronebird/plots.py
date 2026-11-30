@@ -46,8 +46,9 @@ def plot_box_sizes(manifest: pd.DataFrame, path: Path) -> Path:
         ax.hist(manifest.loc[manifest["label_name"] == name, "box_px"], bins=bins, alpha=0.6,
                 label=name, color=colour)
     ax.set_xscale("log")
-    for size in (16, 24, 32, 48):
+    for size in (16, 24, 32):
         ax.axvline(size, color="k", lw=0.6, ls=":")
+    ax.axvline(48, color="#c0392b", lw=1.0, ls="--", label="< 48 px: real small-target test")
     ax.set_xlabel("object size in the original frame (px, longest side)")
     ax.set_ylabel("crops")
     ax.set_title("Most objects are large: few are really far away")
@@ -71,18 +72,72 @@ def plot_sample_grid(manifest: pd.DataFrame, root: Path, path: Path, per_class: 
     return _save(fig, path)
 
 
-def plot_distance_examples(image: Image.Image, sizes, input_size: int, path: Path) -> Path:
-    """One crop shown as the network sees it at each test size."""
-    from dronebird.data.transforms import ShrinkTo
-    from torchvision.transforms import functional as TF
-    tensor = TF.to_tensor(image.convert("RGB").resize((input_size, input_size)))
-    fig, axes = plt.subplots(1, len(sizes), figsize=(1.6 * len(sizes), 1.9))
-    for ax, size in zip(np.atleast_1d(axes), sizes):
-        shown = ShrinkTo(size)(tensor) if size else tensor
-        ax.imshow(shown.permute(1, 2, 0).numpy())
-        ax.set_title("full" if not size else f"{size} px", fontsize=8)
+def plot_degradation_examples(image: Image.Image, sizes, input_size: int, path: Path,
+                              seed: int = 0) -> Path:
+    """One crop as the network sees it: training augmentation vs the two test recipes."""
+    import random
+
+    import torch
+
+    from dronebird.data.augmentations import DistanceAugment, make_test_degradation
+    from dronebird.data.pipeline import CropPipeline, resize
+    pipeline = CropPipeline(input_size)
+    crop = pipeline.to_tensor(image)
+    rows = {"train: DistanceAugment": None, "test: area_jpeg": "area_jpeg",
+            "test: nearest_shot": "nearest_shot"}
+    fig, axes = plt.subplots(len(rows), len(sizes) + 1,
+                             figsize=(1.5 * (len(sizes) + 1), 1.6 * len(rows) + 0.4), squeeze=False)
+    random.seed(seed)
+    torch.manual_seed(seed)
+    for r, (title, recipe) in enumerate(rows.items()):
+        for c, size in enumerate((0, *sizes)):
+            if not size:
+                shown = resize(crop, input_size)
+            elif recipe is None:  # one random draw of the training augmentation at this size
+                augment = DistanceAugment(probability=1.0, min_size=size, max_size=size)
+                shown = augment(resize(crop, input_size))
+            else:
+                shown = make_test_degradation(recipe, size)(crop)
+            shown = pipeline.denormalize(pipeline.to_network_input(shown))
+            ax = axes[r, c]
+            ax.imshow(shown.permute(1, 2, 0).numpy())
+            ax.set_xticks([])
+            ax.set_yticks([])
+            if r == 0:
+                ax.set_title("full" if not size else f"object {size} px", fontsize=8)
+            if c == 0:
+                ax.set_ylabel(title, fontsize=7)
+    fig.suptitle("Training and test degradations are different recipes", fontsize=9)
+    return _save(fig, path)
+
+
+def plot_duplicate_pairs(pairs, root: Path, path: Path, count: int = 8, seed: int = 0) -> Path:
+    """Some of the near-duplicate pairs found (top and bottom rows)."""
+    import random
+    chosen = random.Random(seed).sample(list(pairs), min(count, len(pairs))) if pairs else []
+    columns = max(len(chosen), 1)
+    fig, axes = plt.subplots(2, columns, figsize=(1.4 * columns, 3.0), squeeze=False)
+    for ax in axes.ravel():
         ax.axis("off")
-    fig.suptitle("The same crop at each test size", fontsize=9)
+    for col, (a, b) in enumerate(chosen):
+        axes[0, col].imshow(Image.open(root / a).convert("RGB"))
+        axes[1, col].imshow(Image.open(root / b).convert("RGB"))
+    fig.suptitle(f"Near-duplicate pairs found: {len(pairs)} (each column is one pair)", fontsize=9)
+    return _save(fig, path)
+
+
+def plot_label_check_page(rows: pd.DataFrame, root: Path, first_number: int, path: Path,
+                          columns: int = 10) -> Path:
+    """A numbered page of crops with their labels, to check by hand."""
+    count = len(rows)
+    lines = max(1, -(-count // columns))
+    fig, axes = plt.subplots(lines, columns, figsize=(1.3 * columns, 1.5 * lines), squeeze=False)
+    for ax in axes.ravel():
+        ax.axis("off")
+    for k, (_, row) in enumerate(rows.iterrows()):
+        ax = axes[k // columns, k % columns]
+        ax.imshow(Image.open(root / row["path"]).convert("RGB"))
+        ax.set_title(f"{first_number + k}: {row['label_name']}", fontsize=7)
     return _save(fig, path)
 
 
@@ -106,22 +161,29 @@ def plot_loss_curves(histories: dict[str, list[pd.DataFrame]], path: Path) -> Pa
 
 
 # ---------------------------------------------------------------- results
-def plot_size_curve(summary: pd.DataFrame, path: Path, metric: str = "accuracy") -> Path:
-    """Mean +/- std over seeds, one line per experiment, x = target size."""
-    fig, ax = plt.subplots(figsize=(6, 3.8))
-    order = summary["size_order"].drop_duplicates().sort_values()
-    labels = summary.drop_duplicates("size_order").sort_values("size_order")["size_px"].astype(str)
-    for name, group in summary.groupby("experiment", sort=False):
-        group = group.sort_values("size_order")
-        ax.errorbar(group["size_order"], group[f"{metric}_mean"] * 100,
-                    yerr=group[f"{metric}_std"] * 100, marker="o", capsize=3, label=name,
-                    color=COLORS.get(name))
-    ax.set_xticks(list(order), [f"{l} px" if l != "full" else "full" for l in labels])
-    ax.set_xlabel("target size shown to the model")
-    ax.set_ylabel(f"test {metric} (%)")
-    ax.set_title("Accuracy as the target shrinks (mean ± std over seeds)")
-    ax.grid(alpha=0.3)
-    ax.legend(fontsize=8, loc="lower left")
+def plot_size_curves(store, path: Path, metric: str = "accuracy") -> Path:
+    """One panel per test set: mean +/- std over seeds, one line per experiment."""
+    from dronebird.evaluation.results import size_rank
+    test_sets = store.test_sets()
+    fig, axes = plt.subplots(1, len(test_sets), figsize=(4.6 * len(test_sets), 3.8), squeeze=False)
+    for ax, test_set in zip(axes[0], test_sets):
+        sizes = store.sizes(test_set)
+        for experiment in store.experiments():
+            curve = store.curve(experiment, test_set, metric)
+            xs = [i for i, s in enumerate(sizes) if curve[s][2] > 0]
+            ax.errorbar(xs, [curve[sizes[i]][0] * 100 for i in xs],
+                        yerr=[curve[sizes[i]][1] * 100 for i in xs], marker="o", capsize=3,
+                        label=experiment, color=COLORS.get(experiment))
+        ax.set_xticks(range(len(sizes)),
+                      [s if s in ("full", "all") else f"{s} px" for s in sizes])
+        ax.set_title(test_set, fontsize=9)
+        ax.set_xlabel("object size" + (" in the original frame" if test_set == "real_small"
+                                       else " shown to the model"))
+        ax.grid(alpha=0.3)
+    axes[0, 0].set_ylabel(f"test {metric.replace('_', ' ')} (%)")
+    axes[0, 0].legend(fontsize=8, loc="lower left")
+    fig.suptitle(f"Test {metric.replace('_', ' ')} as the target shrinks (mean ± std over seeds)",
+                 fontsize=10)
     return _save(fig, path)
 
 
