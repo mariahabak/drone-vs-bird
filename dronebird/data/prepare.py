@@ -20,49 +20,87 @@ from dronebird.plots import (plot_box_sizes, plot_class_balance, plot_degradatio
                              plot_duplicate_pairs, plot_label_check_page, plot_sample_grid)
 
 
+_BIRD_WORDS = ("bird",)
+_DRONE_WORDS = ("drone", "uav")
+
+
+def _kind_of(name: str) -> str | None:
+    lowered = name.lower()
+    if any(word in lowered for word in _DRONE_WORDS):
+        return "drone"
+    if any(word in lowered for word in _BIRD_WORDS):
+        return "bird"
+    return None
+
+
+def _names_from_yaml(text: str) -> list[str]:
+    match = re.search(r"names\s*:\s*\[(.*?)\]", text, re.S)
+    if match:
+        return [n.strip().strip("'\"") for n in match.group(1).split(",") if n.strip()]
+    if "names:" not in text:
+        return []
+    block = text.split("names:", 1)[-1]  # block style:  0: bird  /  - bird
+    names = []
+    for line in block.splitlines()[1:]:
+        if not line.strip():
+            continue
+        if not re.match(r"^\s+(-|\d+\s*:)", line):
+            break
+        names.append(re.sub(r"^\s*(-|\d+\s*:)\s*", "", line).strip().strip("'\""))
+    return names
+
+
 def read_class_map(source: Path) -> dict[int, str]:
-    """Map YOLO class ids to "bird"/"drone" using the data set's data.yaml."""
-    for yaml_file in sorted(source.rglob("data.yaml")):
-        text = yaml_file.read_text()
-        match = re.search(r"names\s*:\s*\[(.*?)\]", text, re.S)
-        if match:
-            names = [n.strip().strip("'\"") for n in match.group(1).split(",") if n.strip()]
-        else:  # block style:  names:\n  0: bird\n  1: drone   or  - bird
-            block = text.split("names:", 1)[-1]
-            names = [re.sub(r"^\s*(-|\d+\s*:)\s*", "", line).strip().strip("'\"")
-                     for line in block.splitlines() if re.match(r"^\s*(-|\d+\s*:)", line)]
-        mapping = {}
-        for index, name in enumerate(names):
-            lowered = name.lower()
-            if "drone" in lowered or "uav" in lowered:
-                mapping[index] = "drone"
-            elif "bird" in lowered:
-                mapping[index] = "bird"
-        if mapping:
+    """Map YOLO class ids to "bird"/"drone".
+
+    1. a YAML file of the data set (``data.yaml`` or any ``*.yaml``/``*.yml``) with ``names``;
+    2. otherwise a vote: class ids found in label files whose name or folder says bird / drone.
+    """
+    yaml_files = sorted(list(source.rglob("*.yaml")) + list(source.rglob("*.yml")))
+    yaml_files.sort(key=lambda f: f.name.lower() != "data.yaml")  # data.yaml first
+    for yaml_file in yaml_files:
+        names = _names_from_yaml(yaml_file.read_text(errors="ignore"))
+        mapping = {i: kind for i, name in enumerate(names) if (kind := _kind_of(name))}
+        if set(mapping.values()) == {"bird", "drone"}:
+            print(f"Class map from {yaml_file}: {mapping}")
             return mapping
     inferred = _infer_class_map_from_names(source)
     if inferred:
-        print("No usable data.yaml: class ids inferred from file names "
-              "(BT/bird... = bird, DT/drone... = drone). Check them on the sample plot!")
+        print(f"No usable YAML file: class map inferred from file/folder names: {inferred}. "
+              "Check it on sample_crops.png!")
         return inferred
-    raise FileNotFoundError("No data.yaml with bird/drone names found; pass --class-map")
+    raise FileNotFoundError(_describe_source(source, yaml_files))
 
 
-def _infer_class_map_from_names(source: Path, limit: int = 3000) -> dict[int, str]:
-    """Vote: which class id appears in files named like birds / like drones."""
+def _bird_or_drone(label_file: Path, source: Path) -> str | None:
+    stem = label_file.stem.lower()
+    if stem.startswith(("bt", "b ", "b_", "b-")):
+        return "bird"
+    if stem.startswith(("dt", "d ", "d_", "d-")):
+        return "drone"
+    # file name or any folder below the source, e.g. ".../Bird/labels/x.txt"
+    for part in reversed(label_file.relative_to(source).with_suffix("").parts):
+        kind = _kind_of(part)
+        if kind:
+            return kind
+    return None
+
+
+def _label_files(source: Path):
+    for label_file in source.rglob("*.txt"):
+        if any(part.lower() == "labels" for part in label_file.parts) or                 label_file.with_suffix(".jpg").exists() or label_file.with_suffix(".png").exists():
+            yield label_file
+
+
+def _infer_class_map_from_names(source: Path, limit: int = 5000) -> dict[int, str]:
+    """Vote: which class id appears in label files named / filed like birds or drones."""
     votes: dict[int, dict[str, int]] = {}
     seen = 0
-    for label_file in source.rglob("*.txt"):
-        if label_file.parent.name.lower() != "labels":
+    for label_file in _label_files(source):
+        kind = _bird_or_drone(label_file, source)
+        if kind is None:
             continue
-        stem = label_file.stem.lower()
-        if stem.startswith(("bt", "bird", "b ")):
-            kind = "bird"
-        elif stem.startswith(("dt", "drone", "d ", "uav")):
-            kind = "drone"
-        else:
-            continue
-        for line in label_file.read_text().splitlines():
+        for line in label_file.read_text(errors="ignore").splitlines():
             if line.split():
                 class_id = int(float(line.split()[0]))
                 votes.setdefault(class_id, {"bird": 0, "drone": 0})[kind] += 1
@@ -71,6 +109,25 @@ def _infer_class_map_from_names(source: Path, limit: int = 3000) -> dict[int, st
             break
     mapping = {cid: max(v, key=v.get) for cid, v in votes.items() if sum(v.values())}
     return mapping if set(mapping.values()) == {"bird", "drone"} else {}
+
+
+def _describe_source(source: Path, yaml_files: list[Path]) -> str:
+    """Error message that says what the folder holds, so the class map can be given by hand."""
+    images = [f for f in source.rglob("*") if f.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp"}]
+    labels = list(_label_files(source))
+    class_ids: dict[int, int] = {}
+    for label_file in labels[:5000]:
+        for line in label_file.read_text(errors="ignore").splitlines():
+            if line.split():
+                cid = int(float(line.split()[0]))
+                class_ids[cid] = class_ids.get(cid, 0) + 1
+    examples = "\n    ".join(str(f.relative_to(source)) for f in labels[:8]) or "(none)"
+    return (f"Could not tell which YOLO class id is bird and which is drone in {source}.\n"
+            f"  images: {len(images)}, label files: {len(labels)}, class ids used: {class_ids}\n"
+            f"  YAML files: {[str(f) for f in yaml_files] or 'none'}\n"
+            f"  example label files:\n    {examples}\n"
+            "Open one bird picture and its label file to see its class id, then pass e.g.\n"
+            "  --class-map '{\"0\": \"bird\", \"1\": \"drone\"}'")
 
 
 def duplicate_report(manifest: pd.DataFrame, pairs: list[tuple[str, str]],
