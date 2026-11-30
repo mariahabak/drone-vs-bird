@@ -1,4 +1,4 @@
-# Exact versions tested (pip freeze of the project packages). Python 3.10+.
+# Exact versions tested locally (pip freeze). Python 3.10+. On Colab do NOT install these: use the preinstalled packages (see notebooks/colab_run.ipynb).
 torch==2.15.0
 torchvision==0.29.2
 numpy==2.5.3
